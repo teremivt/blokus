@@ -507,6 +507,22 @@ var TRI_RESTRICTED = (function(){
   });
   return set;
 })();
+/* Corner starts for the 3-player restricted board: the full-board corner
+   cells are all inside the restricted rim, so a corner-start first piece
+   could never be placed there. Use the corners of the restricted
+   (radius-8) board instead. */
+var TRI_CORNER8_CELLS = (function(){
+  var corners = {"8,0":1,"0,8":1,"-8,8":1,"-8,0":1,"0,-8":1,"8,-8":1};
+  var set = {};
+  TRI_CELLS.forEach(function(cell, idx){
+    if (TRI_RESTRICTED[idx]) return;
+    if (triVerticesOf(cell).some(function(v){ return corners[v[0]+","+v[1]]; })) set[idx] = 1;
+  });
+  return set;
+})();
+var TRI_CORNER8_RING = Object.keys(TRI_CORNER8_CELLS).map(Number)
+  .map(function(idx){ return {idx:idx, angle:triCentroidAngle(idx)}; })
+  .sort(function(a,b){ return a.angle - b.angle; }).map(function(w){ return w.idx; });
 function triRotCell(c){
   return c.o === 0 ? {i:-c.j-1, j:c.i+c.j, o:1} : {i:-c.j-1, j:c.i+c.j+1, o:0};
 }
@@ -1385,8 +1401,14 @@ function controllerName(color){
   return (G.seats[color] && G.seats[color].name) || COLOR_NAMES[color] || "プレイヤー";
 }
 function triBlocked(){ return G.mode === "trigon" && G.triVariant === "trio" ? TRI_RESTRICTED : undefined; }
-function triStarts(){ return G.mode === "trigon" && G.startMode === "corner" ? TRI_CORNER_CELLS : undefined; }
-function triStartRing(){ return G.startMode === "corner" ? TRI_CORNER_RING : TRI_START_RING; }
+function triStarts(){
+  if (G.mode !== "trigon" || G.startMode !== "corner") return undefined;
+  return G.triVariant === "trio" ? TRI_CORNER8_CELLS : TRI_CORNER_CELLS;
+}
+function triStartRing(){
+  if (G.startMode !== "corner") return TRI_START_RING;
+  return G.triVariant === "trio" ? TRI_CORNER8_RING : TRI_CORNER_RING;
+}
 function triIsFirstLegal(color, cells){
   var ring = triStartRing();
   var covered = null;
@@ -1397,7 +1419,16 @@ function triIsFirstLegal(color, cells){
     var partner = (color + 2) % COLOR_COUNT;
     var partnerStart = G.triFirstStart[partner];
     if (covered === null) return false;
-    if (partnerStart !== null && partnerStart !== undefined) return triOppositeInRing(ring, partnerStart) === covered;
+    if (partnerStart !== null && partnerStart !== undefined){
+      var opp = triOppositeInRing(ring, partnerStart);
+      if (opp < 0) return true;
+      /* The exact opposite start is often already covered by the
+         opponent's first colour (both players naturally start in
+         opposite corners). If it is taken, allow any free start cell
+         instead of leaving this colour with no legal first move. */
+      if (G.board[opp] !== -1) return true;
+      return opp === covered;
+    }
     return true;
   }
   if (G.triVariant === "trio" && G.startMode !== "corner"){
@@ -1850,7 +1881,7 @@ function actPassTurn(){
   commit(); return null;
 }
 function actResetGame(){
-  if (mySeatIndex(me.id) === null) return "参加している人だけが戻せます";
+  if (G.status !== "finished" && mySeatIndex(me.id) === null) return "参加している人だけが戻せます";
   var fresh = initialState(G.mode);
   fresh.startMode = G.startMode;
   fresh.seats = G.seats;
@@ -2119,9 +2150,17 @@ function setNet(txt, cls){
   if (t) t.textContent = txt;
   if (d){ d.className = "dot " + cls; d.style.background = cls === "on" ? "#1faa55" : "#d9a400"; }
 }
+function publishSeed(){
+  if (!client || !connected) return;
+  /* Seed an empty room WITHOUT bumping the stamp (stamp stays 0).
+     A fresh client that has not received the retained state yet must
+     never overwrite the room's real state (mode / start position /
+     seats) with its local defaults just because delivery was slow. */
+  try { client.publish(baseTopic + "/state", JSON.stringify(G), { qos: 1, retain: true }); } catch(e){}
+}
 function scheduleSeed(){
   clearTimeout(seedTimer);
-  seedTimer = setTimeout(function(){ if (!stateReceived) publishState(); }, 1500);
+  seedTimer = setTimeout(function(){ if (!stateReceived) publishSeed(); }, 1500);
 }
 function connectMQTT(){
   baseTopic = "teremi-blokus/v1/" + ROOM;
@@ -2191,13 +2230,13 @@ function sanitizeState(d){
       d.board.every(function(v){ return typeof v === "number" && v >= -1 && v <= 8; })) s.board = d.board.slice();
   else { s.board = filledArr(boardSizeForMode(d.mode), -1); if (s.status === "playing") s.status = "lobby"; }
   if (Array.isArray(d.seats)){
-    s.seats = d.seats.slice(0, COLOR_COUNT).map(function(seat){
+    s.seats = d.seats.slice(0, COLOR_COUNT).map(function(seat, seatColor){
       if (!seat || typeof seat.key !== "string" || !seat.key) return null;
       return {
         key: seat.key.slice(0, 64),
         name: scrubName(String(seat.name || "ななし").slice(0, 20)),
         cpu: !!seat.cpu,
-        variant: (typeof seat.variant === "number" && seat.variant >= 0 && seat.variant < 16) ? Math.floor(seat.variant) : 0
+        variant: (typeof seat.variant === "number" && seat.variant >= 0 && seat.variant < 16) ? Math.floor(seat.variant) : seatColor
       };
     });
     while (s.seats.length < COLOR_COUNT) s.seats.push(null);
@@ -2280,6 +2319,10 @@ function onMessage(topic, payload){
     if (!clean) return;
     var cs = clean.stamp || 0;
     if (cs > Date.now() + 60000) cs = Date.now();
+    /* A stamp-less seed state must never replace a real state we
+       already hold; otherwise a late-joining client resets the room's
+       settings to the defaults. */
+    if (!cs && (G.stamp || 0) > 0) return;
     if (cs && G.stamp){
       if (cs < G.stamp) return;
       if (cs === G.stamp && clean.stampBy === G.stampBy) return;
@@ -2339,7 +2382,10 @@ function housekeeping(){
     var anyOwnerPresent = G.seats.some(function(s){ return s && !s.cpu && !!present[s.key]; });
     var iAmSeated = mySeatIndex(me.id) !== null;
     if (!anyOwnerPresent && !iAmSeated && (G.stamp || 0) < now - 5000){
+      var keepStartMode = G.startMode, keepPuzzleId = G.puzzleId;
       G = initialState(G.mode);
+      G.startMode = keepStartMode;
+      G.puzzleId = keepPuzzleId;
       commit();
     }
   }
@@ -2563,11 +2609,14 @@ function triGhost(){
     cells = triPlacementCells(piece, ui.rot, ui.flip, ui.triAnchor) || [];
   var set = {};
   cells.forEach(function(i){ set[i] = 1; });
+  var isFirstTri = (G.used[sc] || []).length === 0;
   var valid = cells.length > 0
-    ? triCanPlace(G.board, sc, cells, (G.used[sc] || []).length === 0,
-        G.triVariant === "trio" ? TRI_RESTRICTED : undefined,
-        G.startMode === "corner" ? TRI_CORNER_CELLS : undefined)
+    ? triCanPlace(G.board, sc, cells, isFirstTri, triBlocked(), triStarts())
     : false;
+  /* The ghost must reflect the same first-move rules actPlaceTrigon
+     enforces (duo opposite start, trio spacing); otherwise spots look
+     placeable (green, 置く enabled) but are rejected on placement. */
+  if (valid && isFirstTri && G.triVariant !== "standard" && !triIsFirstLegal(sc, cells)) valid = false;
   return { piece: piece, cells: cells, set: set, valid: valid };
 }
 function hexGhost(){
@@ -2766,7 +2815,7 @@ var TRI_RIM_POINTS = [[9,0],[0,9],[-9,9],[-9,0],[0,-9],[9,-9]]
 function trigonBoardHTML(){
   var gh = triGhost();
   var restricted = G.triVariant === "trio" ? TRI_RESTRICTED : null;
-  var startCells = G.startMode === "corner" ? TRI_CORNER_CELLS : TRI_START_SET;
+  var startCells = triStarts() || TRI_START_SET;
   var vb = TRI_VIEW_BOX;
   var html = '<div class="board-square" style="position:relative;box-shadow:' + frameShadow() + ';border-radius:6px;overflow:hidden;background:#ccd3de">'
     + '<svg style="display:block;width:100%;height:100%" viewBox="' + vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h + '" preserveAspectRatio="xMidYMid meet" role="group" aria-label="トライゴンの盤面">'
@@ -3283,6 +3332,8 @@ function renderGame(){
   html += '</div><aside class="panel">';
   html += '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px"><p class="status-line" role="status">' + esc(statusLine()) + '</p><span class="conn-count">接続中 <span class="conn-num">1</span>人</span></div>';
   html += '<div style="display:flex;justify-content:flex-end">' + netHTML() + '</div>';
+  if (ms !== null && G.status === "playing")
+    html += '<button type="button" class="big-btn" style="position:sticky;top:0;z-index:5;width:100%;background:var(--surface-2);color:var(--text);font-size:18px;box-shadow:0 1px 0 var(--border)" onclick="resetUI()">ロビーに戻る</button>';
   html += '<div class="seats-grid">';
   G.seats.forEach(function(seat, color){
     var isShown = G.status === "playing" && sc === color;
@@ -3322,13 +3373,15 @@ function renderGame(){
     html += '<p style="margin:0;font-size:20px;font-weight:700">' + (isPuzzleMode() ? "「" + esc(ch2.title) + "」クリア！" : esc(winNames.join("・")) + " の勝ち！") + '</p>';
     if (ms !== null){
       html += '<div style="display:flex;gap:8px"><button type="button" class="big-btn" style="flex:1;background:var(--accent);color:var(--on-accent)" onclick="startUI()">もう一局</button>'
-        + '<button type="button" class="big-btn" style="background:var(--surface-2);color:var(--text)" onclick="resetUI()">ロビーへ</button></div>';
+        + '<button type="button" class="big-btn" style="background:var(--surface-2);color:var(--text)" onclick="resetUI()">ロビーに戻る</button></div>';
+    } else {
+      html += '<button type="button" class="big-btn" style="width:100%;background:var(--surface-2);color:var(--text)" onclick="resetUI()">ロビーに戻る</button>';
     }
   }
   html += '<div><p style="margin:0;font-size:18px;font-weight:700">対戦ログ</p><ul class="log-list">'
     + lv.map(function(line){ return '<li>' + esc(line) + '</li>'; }).join("") + '</ul></div>';
   if (ms !== null && G.status === "playing")
-    html += '<button type="button" class="big-btn" style="width:100%;background:var(--surface-2);color:var(--text);font-size:20px" onclick="resetUI()">ロビーへ</button>';
+    html += '<button type="button" class="big-btn" style="width:100%;background:var(--surface-2);color:var(--text);font-size:20px" onclick="resetUI()">ロビーに戻る</button>';
   html += '</aside></div>';
   $("app").innerHTML = html;
 }

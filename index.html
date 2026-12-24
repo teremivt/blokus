@@ -1929,7 +1929,6 @@ function actPlace3d(pieceId, orient, x, y){
 }
 function actSetMode(mode){
   if (G.status === "playing") return "対戦中は変更できません";
-  if (mySeatIndex(me.id) === null) return "参加している人だけが変更できます";
   var fresh = initialState(mode);
   fresh.startMode = G.startMode;
   fresh.seats = G.seats;
@@ -1938,7 +1937,6 @@ function actSetMode(mode){
 }
 function actSetPuzzle(puzzleId){
   if (G.mode !== "puzzle") return "パズルモードではありません";
-  if (mySeatIndex(me.id) === null) return "参加している人だけが変更できます";
   var ch = puzzleChallenge(puzzleId);
   G.puzzleId = ch.id;
   if (G.status === "playing"){
@@ -2097,7 +2095,6 @@ function actSetVariant(variant){
 }
 function actSetStartMode(mode){
   if (G.status === "playing") return "対戦中は変更できません";
-  if (mySeatIndex(me.id) === null) return "参加している人だけが変更できます";
   G.startMode = mode;
   commit(); return null;
 }
@@ -3382,7 +3379,7 @@ function controlsHTML(){
   if (G.mode === "polyhex") placeDisabled = !myTurn() || !hg.piece || ui.hexAnchor === null || !hg.valid;
   else if (G.mode === "trigon") placeDisabled = !myTurn() || !tg.piece || ui.triAnchor === null || !tg.valid;
   else if (is3d) placeDisabled = !myTurn() || !bg.piece || !ui.anchor || !(bg.result && bg.result.ok);
-  else placeDisabled = !myTurn() || !gh.piece || !ui.anchor || !gh.valid;
+  else placeDisabled = !myTurn() || !gh.piece || !ui.anchor || !gh.ghostValid;
   var html = '<div class="ctrl-row">'
     + '<button type="button" class="ctrl-btn" aria-label="回転" title="回転" ' + (!anyPiece ? 'disabled style="opacity:.4"' : '') + ' onclick="doRotate()">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.2 15.8a9 9 0 1 1-8.2-12.8c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>'

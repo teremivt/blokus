@@ -2225,14 +2225,16 @@ function placedTotal(){
 function turnKeyOf(){
   return G.status + ":" + G.turn + ":" + G.used.map(function(u){ return u.length; }).join(",") + ":" + G.mode + ":" + G.puzzleId + ":" + (G.warp ? G.warp.stage : "");
 }
-var placedBaseline = null, lastTurnKey = null;
+var placedBaseline = null, lastTurnKey = null, lastTurnMine = false;
 function onStateChanged(){
   var placed = placedTotal();
   if (placedBaseline !== null && placed > placedBaseline) playPlaceSound();
   placedBaseline = placed;
   var key = turnKeyOf();
-  if (lastTurnKey !== null && key !== lastTurnKey) clearSelection();
+  var mineNow = myTurn();
+  if (lastTurnKey !== null && key !== lastTurnKey && lastTurnMine && !mineNow) clearSelection();
   lastTurnKey = key;
+  lastTurnMine = mineNow;
   if (G.used.every(function(u){ return u.length === 0; })) ui.startDismissed = false;
   render();
 }
@@ -2575,6 +2577,12 @@ function myTurn(){
   if (isPuzzleMode()){ var ms = mySeat(); return ms !== null && ms === G.puzzleColor; }
   return myColors().indexOf(G.turn) >= 0;
 }
+/* 待ち時間の配置決め: 自分の番でなくても、自分の色のコマを選んで
+   置き場所を決めておける (実際に置けるのは自分の番だけ)。
+   手番が回ってきても、決めた内容はそのまま残る。 */
+function planningActive(){
+  return G.status === "playing" && !isPuzzleMode() && !myTurn() && myColors().indexOf(shownColor()) >= 0;
+}
 function shownColor(){
   if (ui.viewColor !== null && ui.viewColor !== undefined) return ui.viewColor;
   if (isPuzzleMode()) return G.puzzleColor;
@@ -2606,7 +2614,7 @@ function squareGhost(){
     piece = pieceById(effectivePieceId) || null;
   var ghostOwner = wp ? wp.color : sc;
   var ghostCells = [];
-  if (piece && ui.anchor && myTurn() && (wp !== null || sc === G.turn || isPuzzleMode()))
+  if (piece && ui.anchor && ((myTurn() && (wp !== null || sc === G.turn || isPuzzleMode())) || (wp === null && planningActive())))
     ghostCells = placementCells(piece, ui.rot, ui.flip, ui.anchor.x, ui.anchor.y);
   var size = squareSize();
   var ghostSet = {};
@@ -2745,7 +2753,7 @@ function squareBoardHTML(){
   puzzleCh.stars.forEach(function(i){ puzzleStars[i] = 1; });
   puzzleCh.xs.forEach(function(i){ puzzleXs[i] = 1; });
   var START_CELLS = G.startMode === "center" ? CENTER_STARTS : CORNERS;
-  var dragActive = myTurn() && G.mode !== "trigon" && G.mode !== "polyhex" && !!gh.piece && !G.fxRecycle && !(G.warp && G.warp.stage === "lift");
+  var dragActive = (myTurn() || planningActive()) && G.mode !== "trigon" && G.mode !== "polyhex" && !!gh.piece && !G.fxRecycle && !(G.warp && G.warp.stage === "lift");
   var html = '<div class="board-square board-grid" id="board-el" style="grid-template-columns:repeat(' + size + ',1fr);box-shadow:' + frameShadow() + (dragActive ? ';touch-action:none;cursor:grab' : '') + '"'
     + ' onpointerdown="boardPointerDown(event)" onpointermove="boardPointerMove(event)" onpointerup="boardPointerUp(event)" onpointercancel="boardPointerUp(event)">';
   for (var i=0;i<size*size;i++){
@@ -2760,7 +2768,7 @@ function squareBoardHTML(){
     var isX = isPuzzleMode() && puzzleXs[i];
     html += '<button type="button" class="cell" aria-label="マス ' + (x+1) + ',' + (y+1) + '" style="background:' + (isBlocker ? "#434a54" : TRAY_BG) + '" onclick="cellClick(' + x + ',' + y + ',' + i + ')">';
     if ((value >= 0 && !isBlocker) || isGhost){
-      html += '<span class="cellfill" style="background:' + (isGhost ? tileBackground(gh.ghostValid ? variantOf(gh.ghostOwner) : 2) : tileForColor(value)) + ';opacity:' + (isGhost ? 0.65 : 1) + '"></span>';
+      html += '<span class="cellfill" style="background:' + (isGhost ? tileBackground(gh.ghostValid ? variantOf(gh.ghostOwner) : 2) : tileForColor(value)) + ';opacity:' + (isGhost ? (planningActive() ? 0.38 : 0.65) : 1) + '"></span>';
     }
     if (isPuzzleMode() && isX && value < 0){
       html += '<span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:#e63329;font-size:1.4cqw;pointer-events:none">×</span>';
@@ -2824,7 +2832,7 @@ function trigonBoardHTML(){
   var startCells = triStarts() || TRI_START_SET;
   var vb = TRI_VIEW_BOX;
   var html = '<div class="board-square" style="position:relative;box-shadow:' + frameShadow() + ';border-radius:6px;overflow:hidden;background:#ccd3de">'
-    + '<svg style="display:block;width:100%;height:100%" viewBox="' + vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h + '" preserveAspectRatio="xMidYMid meet" role="group" aria-label="トライゴンの盤面">'
+    + '<svg style="display:block;width:100%;height:100%" viewBox="' + vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h + '" preserveAspectRatio="xMidYMid meet" role="group" aria-label="トライゴンの盤面" style="touch-action:none" onpointerdown="svgBoardPointerDown(event,\'trigon\')" onpointermove="svgBoardPointerMove(event,\'trigon\')" onpointerup="svgBoardPointerUp(\'trigon\')" onpointercancel="svgBoardPointerUp(\'trigon\')">'
     + '<polygon points="' + TRI_RIM_POINTS + '" fill="#dde4ee" stroke="#98a4b8" stroke-width="0.14"/>';
   for (var idx=0; idx<TRI_CELLS.length; idx++){
     var value = G.board[idx] == null ? -1 : G.board[idx];
@@ -2835,7 +2843,7 @@ function trigonBoardHTML(){
     var fill = isGhost ? (gh.valid ? hexForColor(gh.owner !== undefined ? gh.owner : shownColor()) : "#e63329")
       : value >= 0 ? hexForColor(value)
       : isRestricted ? "#9aa3ad" : "#eef2f8";
-    html += '<g><polygon points="' + svgPointsAttr(pts) + '" role="button" aria-label="マス ' + (idx+1) + (isRestricted ? '（3人用では使えません）' : '') + '" fill="' + fill + '" fill-opacity="' + (isGhost ? 0.65 : 1) + '" stroke="rgba(110,125,150,.35)" stroke-width="0.03" style="cursor:pointer;touch-action:none"'
+    html += '<g><polygon data-idx="' + idx + '" points="' + svgPointsAttr(pts) + '" role="button" aria-label="マス ' + (idx+1) + (isRestricted ? '（3人用では使えません）' : '') + '" fill="' + fill + '" fill-opacity="' + (isGhost ? (planningActive() ? 0.38 : 0.65) : 1) + '" stroke="rgba(110,125,150,.35)" stroke-width="0.03" style="cursor:pointer;touch-action:none"'
       + (isRestricted ? '' : ' onclick="triCell(' + idx + ')" onpointerdown="triCell(' + idx + ')" onpointerenter="triCellDrag(event,' + idx + ')"')
       + '/>';
     if (value >= 0)
@@ -2860,7 +2868,7 @@ function hexBoardHTML(){
   var startOf = {};
   HEX_START_INDICES.forEach(function(idx, color){ startOf[idx] = color; });
   var html = '<div class="board-square" style="position:relative;box-shadow:' + frameShadow() + ';border-radius:6px;overflow:hidden;background:#ccd3de">'
-    + '<svg style="display:block;width:100%;height:100%" viewBox="' + vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h + '" preserveAspectRatio="xMidYMid meet" role="group" aria-label="ポリヘックスの盤面">'
+    + '<svg style="display:block;width:100%;height:100%" viewBox="' + vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h + '" preserveAspectRatio="xMidYMid meet" role="group" aria-label="ポリヘックスの盤面" style="touch-action:none" onpointerdown="svgBoardPointerDown(event,\'polyhex\')" onpointermove="svgBoardPointerMove(event,\'polyhex\')" onpointerup="svgBoardPointerUp(\'polyhex\')" onpointercancel="svgBoardPointerUp(\'polyhex\')">'
     + '<path d="' + HEX_RIM_PATH + '" fill="#dde4ee" stroke="#98a4b8" stroke-width="0.14" pointer-events="none"/>';
   for (var idx=0; idx<HEX_CELLS.length; idx++){
     var value = G.board[idx] == null ? -1 : G.board[idx];
@@ -2871,8 +2879,8 @@ function hexBoardHTML(){
     var pts = hexCellPoints(idx);
     var fill = isGhost ? (gh.valid ? hexForColor(shownColor()) : "#e63329")
       : value >= 0 ? hexForColor(value) : "#eef2f8";
-    var fillOpacity = isGhost ? 0.65 : value >= 0 ? 0.55 : 1;
-    html += '<g><polygon points="' + svgPointsAttr(pts) + '" role="button" aria-label="マス ' + (idx+1) + '" fill="' + fill + '" fill-opacity="' + fillOpacity + '" stroke="rgba(110,125,150,.35)" stroke-width="0.035" style="cursor:pointer;touch-action:none"'
+    var fillOpacity = isGhost ? (planningActive() ? 0.38 : 0.65) : value >= 0 ? 0.55 : 1;
+    html += '<g><polygon data-idx="' + idx + '" points="' + svgPointsAttr(pts) + '" role="button" aria-label="マス ' + (idx+1) + '" fill="' + fill + '" fill-opacity="' + fillOpacity + '" stroke="rgba(110,125,150,.35)" stroke-width="0.035" style="cursor:pointer;touch-action:none"'
       + ' onclick="hexCell(' + idx + ')" onpointerdown="hexCell(' + idx + ')" onpointerenter="hexCellDrag(event,' + idx + ')"'
       + '/>';
     if (value >= 0)
@@ -2987,7 +2995,7 @@ function cellClick(x, y, i){
   if (shuffleActive() && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(i)); return; }
   if (shuffleActive() && myTurn() && G.warp && G.warp.stage === "lift"){ afterAction(actWarpLift(i)); return; }
   var gh = squareGhost();
-  if (myTurn() && gh.piece && (shownColor() === G.turn || isPuzzleMode())){
+  if (gh.piece && ((myTurn() && (shownColor() === G.turn || isPuzzleMode())) || planningActive())){
     ui.anchor = { x: x, y: y };
     ui.startDismissed = true;
     render();
@@ -3006,7 +3014,7 @@ function dragCellFromEvent(e){
 }
 function boardDragActive(){
   var gh = squareGhost();
-  return myTurn() && G.mode !== "trigon" && G.mode !== "polyhex" && !!gh.piece && !G.fxRecycle && !(G.warp && G.warp.stage === "lift");
+  return (myTurn() || planningActive()) && G.mode !== "trigon" && G.mode !== "polyhex" && !!gh.piece && !G.fxRecycle && !(G.warp && G.warp.stage === "lift");
 }
 function boardPointerDown(e){
   if (!boardDragActive()) return;
@@ -3046,16 +3054,41 @@ function triCell(idx){
   if (shuffleActive() && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(idx)); return; }
   if (shuffleActive() && myTurn() && G.warp && G.warp.stage === "lift"){ afterAction(actWarpLift(idx)); return; }
   var gh = triGhost();
-  if (myTurn() && gh.piece && shownColor() === G.turn){
+  if (gh.piece && ((myTurn() && shownColor() === G.turn) || planningActive())){
     ui.triAnchor = idx;
     ui.startDismissed = true;
     render();
   }
 }
 function triCellDrag(e, idx){ if (e.buttons > 0) triCell(idx); }
+/* トライゴン/ポリヘックス盤のドラッグ: 盤全体でポインタを捕まえ、
+   指の下にあるマスを data-idx から拾ってアンカーを動かす。
+   四角盤のドラッグと同じ操作感にするためのもの。 */
+var svgDragMode = null;
+function svgCellFromPoint(e){
+  if (!document.elementsFromPoint) return null;
+  var els = document.elementsFromPoint(e.clientX, e.clientY);
+  for (var i = 0; i < els.length; i++){
+    var v = els[i].getAttribute ? els[i].getAttribute("data-idx") : null;
+    if (v !== null && v !== undefined) return parseInt(v, 10);
+  }
+  return null;
+}
+function svgBoardPointerDown(e, mode){
+  svgDragMode = mode;
+  try { e.currentTarget.setPointerCapture(e.pointerId); } catch(err){}
+  var idx = svgCellFromPoint(e);
+  if (idx !== null){ if (mode === "trigon") triCell(idx); else hexCell(idx); }
+}
+function svgBoardPointerMove(e, mode){
+  if (svgDragMode !== mode) return;
+  var idx = svgCellFromPoint(e);
+  if (idx !== null){ if (mode === "trigon") triCell(idx); else hexCell(idx); }
+}
+function svgBoardPointerUp(mode){ if (svgDragMode === mode) svgDragMode = null; }
 function hexCell(idx){
   var gh = hexGhost();
-  if (myTurn() && gh.piece && shownColor() === G.turn){
+  if (gh.piece && ((myTurn() && shownColor() === G.turn) || planningActive())){
     ui.hexAnchor = idx;
     ui.startDismissed = true;
     render();
@@ -3295,7 +3328,7 @@ function renderLobby(){
   if (ms !== null) html += '<button type="button" class="leave-btn" onclick="leaveUI()">席を外れる</button>';
   html += '</div>';
   html += '</div>';
-  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a></p></div>';
+  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a><br>最終更新：12月31日 4:01</p></div>';
   html += '</div>';
   $("app").innerHTML = html;
 }

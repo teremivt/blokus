@@ -2329,6 +2329,9 @@ function housekeeping(){
      this client — the room is not empty and nothing happens. */
   var roomHasContent = G.status !== "lobby" || G.seats.some(function(s){ return !!s; }) || placedTotal() > 0;
   var anyOwnerPresent = G.seats.some(function(s){ return s && !s.cpu && !!present[s.key]; });
+  /* 自分自身のプレゼンスが見えていない = こちらの参加者一覧が
+     壊れている (取りこぼし中) ので、「誰もいない」とは判定しない。 */
+  if (!present[me.id]) anyOwnerPresent = true;
   if (roomHasContent && !anyOwnerPresent && connectedAt && now - connectedAt > 10000){
     if (!emptySince) emptySince = now;
     if (now - emptySince >= EMPTY_CONFIRM_MS && (G.stamp || 0) < now - 5000){
@@ -2420,19 +2423,14 @@ setInterval(function(){
    the returning device itself can tell a quick reload (keep the seat)
    from a long absence (clean the room up). */
 function teardownRoomIfLastAndSeatless(){
-  if (!client || !connected) return;
-  if (presentCount() > 1) return;
-  if (mySeatIndex(me.id) !== null) return;
-  var hasContent = G.status !== "lobby" || G.seats.some(function(s){ return !!s; }) || placedTotal() > 0;
-  if (!hasContent) return;
-  var fresh = initialState(baseModeOf(G.mode));
-  fresh.startMode = G.startMode;
-  fresh.puzzleId = G.puzzleId;
-  fresh.blokusShuffle = G.blokusShuffle;
-  fresh.triRule = G.triRule;
-  fresh.stamp = Math.max(Date.now(), (G.stamp || 0) + 1);
-  fresh.stampBy = me.id;
-  try { client.publish(baseTopic + "/state", JSON.stringify(fresh), { qos: 1, retain: true }); } catch(e){}
+  /* 退室した瞬間の「自分が最後の1人」という判定で部屋を壊すのは廃止。
+     回線が落ちた端末や、開いてすぐ閉じた端末では、他の参加者が
+     「いない」ように見えてしまうことがあり、その一瞬の見え方で
+     進行中の部屋を初期化すると全員の対戦が消えてしまうため。
+     本当に誰もいなくなった部屋の後片付けは、残っている側の
+     housekeeping (不在が30秒続いたら) と、次に入ってきた人の
+     接続時チェック (20秒確認) が担当する。 */
+  return;
 }
 window.addEventListener("beforeunload", function(){
   saveLeftAt();
@@ -3375,7 +3373,7 @@ function renderLobby(){
   if (ms !== null) html += '<button type="button" class="leave-btn" onclick="leaveUI()">席を外れる</button>';
   html += '</div>';
   html += '</div>';
-  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a><br>最終更新：12月31日 4:04</p></div>';
+  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a><br>最終更新：12月31日 4:17</p></div>';
   html += '</div>';
   $("app").innerHTML = html;
 }

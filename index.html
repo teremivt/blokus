@@ -84,6 +84,7 @@
 
       .tray{ display:flex; flex-wrap:wrap; gap:6px; }
       .piece-btn{
+        touch-action:none;
         position:relative; display:flex; align-items:center; justify-content:center; flex:none;
         border-radius:8px; padding:8px; border:0; background:transparent; min-height:0;
       }
@@ -2918,7 +2919,7 @@ function squarePieceButtonHTML(piece, variant, selected, disabled){
   return '<button type="button" role="option" aria-selected="' + selected + '" aria-label="ピース ' + esc(piece.name) + '" class="piece-btn" style="'
     + 'background:' + (selected ? "var(--surface-2)" : "transparent") + ';outline:' + (selected ? "3px solid " + (VARIANT_HEX[variant] || "#888888") : "1px solid var(--border)")
     + ';min-width:' + (w*cell + 27) + 'px;min-height:' + (h*cell + 27) + 'px"'
-    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + piece.id + ')">'
+    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + piece.id + ')" onpointerdown="trayPiecePointerDown(event,' + piece.id + ')">'
     + '<span class="piece-cells" style="grid-template-columns:repeat(' + w + ',' + cell + 'px)">' + inner + '</span></button>';
 }
 function svgPieceButtonHTML(polys, hex, selected, disabled, id, label){
@@ -2932,7 +2933,7 @@ function svgPieceButtonHTML(polys, hex, selected, disabled, id, label){
   return '<button type="button" role="option" aria-selected="' + selected + '" aria-label="' + esc(label) + '" class="piece-btn" style="'
     + 'background:' + (selected ? "var(--surface-2)" : "transparent") + ';outline:' + (selected ? "3px solid " + hex : "1px solid var(--border)")
     + ';min-width:' + (width + 26) + 'px;min-height:' + (height + 26) + 'px"'
-    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + id + ')">'
+    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + id + ')" onpointerdown="trayPiecePointerDown(event,' + id + ')">'
     + '<svg width="' + width + '" height="' + height + '" viewBox="' + polys.viewBox + '" aria-hidden="true">' + inner + '</svg></button>';
 }
 function hexPieceButtonHTML(piece, hex, selected, disabled){
@@ -2947,7 +2948,7 @@ function hexPieceButtonHTML(piece, hex, selected, disabled){
   return '<button type="button" role="option" aria-selected="' + selected + '" aria-label="ピース ' + esc(piece.name) + '（' + piece.size + 'マス）" class="piece-btn" style="'
     + 'background:' + (selected ? "var(--surface-2)" : "transparent") + ';outline:' + (selected ? "3px solid " + hex : "1px solid var(--border)")
     + ';min-width:' + (width + 26) + 'px;min-height:' + (height + 26) + 'px"'
-    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + piece.id + ')">'
+    + (disabled ? ' disabled' : '') + ' onclick="selectPiece(' + piece.id + ')" onpointerdown="trayPiecePointerDown(event,' + piece.id + ')">'
     + '<svg width="' + width + '" height="' + height + '" viewBox="' + polys.viewBox + '" aria-hidden="true">' + inner + '</svg></button>';
 }
 function trayHTML(){
@@ -2986,10 +2987,56 @@ function afterAction(err){
   render();
 }
 function selectPiece(id){
+  if (Date.now() < trayDragSuppressUntil) return;
   ui.selectedPiece = id;
   ui.anchor = null; ui.triAnchor = null; ui.hexAnchor = null;
   render();
 }
+/* コマ一覧から盤へドラッグ: 一覧のコマを掴んで盤の上まで運ぶと、
+   指の下のマスにゴーストが付いてくる。離した場所が置き場所になる。
+   ただのタップは今まで通り「選ぶだけ」。待ち時間の配置決めでも使える。 */
+var trayDrag = null, trayDragSuppressUntil = 0;
+function trayPiecePointerDown(e, id){
+  trayDrag = { id: id, moved: false, sx: e.clientX, sy: e.clientY };
+}
+function squareCellFromPoint(e){
+  var el = document.getElementById("board-el");
+  if (!el || !el.getBoundingClientRect) return null;
+  var r = el.getBoundingClientRect();
+  if (r.width === 0 || r.height === 0) return null;
+  var size = squareSize();
+  var x = Math.floor(((e.clientX - r.left) / r.width) * size);
+  var y = Math.floor(((e.clientY - r.top) / r.height) * size);
+  if (x < 0 || y < 0 || x >= size || y >= size) return null;
+  return { x: x, y: y };
+}
+function trayDragMove(e){
+  if (!trayDrag) return;
+  if (!trayDrag.moved){
+    if (Math.abs(e.clientX - trayDrag.sx) + Math.abs(e.clientY - trayDrag.sy) < 8) return;
+    trayDrag.moved = true;
+    ui.selectedPiece = trayDrag.id;
+    ui.anchor = null; ui.triAnchor = null; ui.hexAnchor = null;
+  }
+  if (G.mode === "trigon"){
+    var ti = svgCellFromPoint(e);
+    if (ti !== null){ ui.triAnchor = ti; ui.startDismissed = true; render(); }
+  } else if (G.mode === "polyhex"){
+    var hi = svgCellFromPoint(e);
+    if (hi !== null){ ui.hexAnchor = hi; ui.startDismissed = true; render(); }
+  } else {
+    var cell = squareCellFromPoint(e);
+    if (cell){ ui.anchor = cell; ui.startDismissed = true; render(); }
+  }
+}
+function trayDragEnd(){
+  if (!trayDrag) return;
+  if (trayDrag.moved) trayDragSuppressUntil = Date.now() + 500;
+  trayDrag = null;
+}
+window.addEventListener("pointermove", trayDragMove);
+window.addEventListener("pointerup", trayDragEnd);
+window.addEventListener("pointercancel", trayDragEnd);
 function cellClick(x, y, i){
   if (Date.now() < suppressClickUntil) return;
   if (shuffleActive() && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(i)); return; }
@@ -3328,7 +3375,7 @@ function renderLobby(){
   if (ms !== null) html += '<button type="button" class="leave-btn" onclick="leaveUI()">席を外れる</button>';
   html += '</div>';
   html += '</div>';
-  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a><br>最終更新：12月31日 4:01</p></div>';
+  html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a><br>最終更新：12月31日 4:04</p></div>';
   html += '</div>';
   $("app").innerHTML = html;
 }

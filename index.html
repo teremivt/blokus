@@ -112,7 +112,8 @@
       .log-list li:first-child{ margin-top:0; }
 
       /* Lobby */
-      .lobby-scroll{ flex:1; min-height:0; overflow-y:auto; }
+      .lobby-scroll{ flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; }
+      .lobby-scroll .lobby-wrap{ flex:none; width:100%; }
       .lobby-head{ display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:12px 12px 0; }
       .lobby-wrap{ margin:0 auto; width:100%; max-width:576px; padding:16px; }
       .flabel{ font-size:18px; font-weight:700; }
@@ -152,7 +153,16 @@
         border-radius:8px; background:var(--surface-2); padding:8px 14px; font-size:18px; font-weight:700;
         color:var(--text); border:0;
       }
-      .picker{ margin-top:12px; border-radius:12px; padding:12px; background:var(--surface); outline:1px solid var(--border); }
+      .picker-backdrop{ position:fixed; inset:0; z-index:59; background:rgba(20,25,35,.4); border:0; padding:0; min-height:0; }
+      .picker{
+        position:fixed; left:0; right:0; bottom:0; z-index:60;
+        background:var(--surface); border-top:1px solid var(--border); border-radius:16px 16px 0 0;
+        box-shadow:0 -10px 32px rgba(20,25,35,.28);
+        padding:14px 16px calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        max-height:75dvh; overflow-y:auto;
+      }
+      .picker-inner{ max-width:576px; margin:0 auto; width:100%; }
+      .picker-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
       .picker-grid{ margin-top:8px; display:grid; grid-template-columns:repeat(8,1fr); gap:6px; }
       .picker-grid button{
         position:relative; aspect-ratio:1/1; min-height:0; width:100%; border-radius:8px; border:0; padding:0; background-size:100% 100%;
@@ -165,12 +175,18 @@
       .leave-btn{
         border-radius:8px; background:var(--surface); padding:12px 16px; font-size:18px; font-weight:700; color:var(--text); border:0;
       }
-      .arena-footer{ flex:none; text-align:center; background:var(--bg); padding:10px 8px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); }
+      .arena-footer{ margin-top:auto; text-align:center; background:var(--bg); padding:10px 8px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px))); }
       .arena-footer p{ white-space:nowrap; font-size:14px; color:var(--dim); margin:0; }
       .arena-footer a{ font-weight:700; color:var(--text); text-decoration:underline; padding:8px 0; display:inline-block; }
       .big-btn{
         border-radius:8px; padding:12px 16px; font-size:18px; font-weight:700; border:0;
       }
+      .solo-btn{
+        margin-top:16px; display:block; width:100%; border-radius:8px; padding:12px 16px;
+        font-size:18px; font-weight:700; border:0;
+        background:var(--surface); color:var(--text); outline:1px solid var(--border);
+      }
+      .solo-btn.on{ background:var(--accent); color:var(--on-accent); outline:none; }
       .center-msg{ height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:0 24px; text-align:center; font-size:20px; color:var(--dim); }
     </style>
   </head>
@@ -200,8 +216,14 @@ function scrubName(text){
 }
 
 /* ---------- colors / tile variants ---------- */
-var COLOR_NAMES = ["青","黄","赤","緑"];
-var COLOR_HEX = ["#2563eb","#f5b301","#e63329","#1faa55"];
+var COLOR_NAMES = ["青","黄","赤","緑","ピンク","紫"];
+var COLOR_HEX = ["#2563eb","#f5b301","#e63329","#1faa55","#ef6aa5","#7c3aed"];
+/* Trigon seats run to 6 players; every other mode seats 4. */
+function seatCountForMode(mode){ return mode === "trigon" ? 6 : 4; }
+function baseModeOf(mode){ return (mode === "duo" || mode === "puzzle" || mode === "shuffle") ? "blokus" : mode; }
+/* Default tile variant per seat color: seats 5/6 borrow the pink and
+   purple textures so all six trigon colors stay easy to tell apart. */
+function defaultVariant(color){ return color === 4 ? 9 : color === 5 ? 11 : color; }
 var TILE_FILES = ["blue","yellow","red","green","sky","cyan","emerald","lime","orange","pink","magenta","purple","lavender","navy","brown","gray"];
 /* Tile textures embedded as data URIs so this single file is self-contained
    (no assets/ folder needed, e.g. when served alone from GitHub Pages). */
@@ -616,6 +638,22 @@ function triCanPlace(board, color, cells, isFirst, blocked, starts){
     }
   }
   return touchesPoint;
+}
+/* Trigon version of the Shuffle "edge" card: the piece must touch one
+   of its own color's pieces along an edge (the contact the normal
+   point-only rule forbids) instead of at a point. */
+function triCanPlaceEdge(board, color, cells, blocked){
+  if (!cells.length) return false;
+  for (var i=0;i<cells.length;i++){
+    if (blocked && blocked[cells[i]]) return false;
+    if (board[cells[i]] !== -1) return false;
+  }
+  var touchesEdge = false;
+  for (var j=0;j<cells.length;j++){
+    var en = TRI_EDGE_NEIGHBORS[cells[j]] || [];
+    for (var a=0;a<en.length;a++) if (board[en[a]] === color) touchesEdge = true;
+  }
+  return touchesEdge;
 }
 function triLegalAnchors(board, color, piece, rot, flip, isFirst, blocked, starts){
   var result = {};
@@ -1168,28 +1206,32 @@ function squareSizeForMode(mode){
   if (mode === "puzzle") return PUZZLE_SIZE;
   return BOARD_SIZE;
 }
-function emptyCards(){
+function emptyCards(n){
   var out = [];
-  for (var i=0;i<COLOR_COUNT;i++) out.push({ deck:[], hand:[], discard:[] });
+  for (var i=0;i<(n || COLOR_COUNT);i++) out.push({ deck:[], hand:[], discard:[] });
   return out;
 }
 function filledArr(n, v){ var a = []; for (var i=0;i<n;i++) a.push(v); return a; }
 function initialState(mode){
   mode = mode || "blokus";
+  var n = seatCountForMode(mode);
+  var usedInit = [];
+  for (var ui2=0; ui2<n; ui2++) usedInit.push([]);
   return {
     status:"lobby", mode:mode, startMode:"corner",
     board: filledArr(boardSizeForMode(mode), -1),
-    seats: filledArr(COLOR_COUNT, null),
+    seats: filledArr(n, null),
     active: [], turn: 0,
-    used: [ [], [], [], [] ],
-    lastPiece: filledArr(COLOR_COUNT, null),
+    used: usedInit,
+    lastPiece: filledArr(n, null),
     lastMove: null, log: [], winners: [],
     triVariant:"standard",
-    control: filledArr(COLOR_COUNT, null),
-    triFirstStart: filledArr(COLOR_COUNT, null),
+    blokusShuffle:false, triRule:"normal",
+    control: filledArr(n, null),
+    triFirstStart: filledArr(n, null),
     puzzleId:"connect-1", puzzleColor:0, puzzlePlaced: [],
     direction: 1, skipNext: false,
-    cards: emptyCards(), cardPlayed: false, draw2Pending: [],
+    cards: emptyCards(n), cardPlayed: false, draw2Pending: [],
     fxEdge: false, fxWild: null, fxRecycle: false,
     doublePending: false, doubleFirstCells: [],
     warp: null, passedColors: [], placements: [],
@@ -1209,10 +1251,16 @@ function mySeatIndex(key){
 function controllerKeyOf(color){
   return G.control[color] != null ? G.control[color] : (G.seats[color] ? G.seats[color].key : null);
 }
+/* Card play (the old Shuffle mode) is live in a game when the runtime
+   mode is "shuffle" (Blokus + shuffle option) or when Trigon was
+   started with its shuffle rule option. */
+function shuffleActive(){
+  return G.mode === "shuffle" || (G.mode === "trigon" && G.triRule === "shuffle");
+}
 function colorsControlledBy(key){
   if (!key) return [];
   var out = [];
-  for (var c=0;c<COLOR_COUNT;c++){
+  for (var c=0;c<G.seats.length;c++){
     /* A color counts as controlled when its seat is held, or when the
        Trigon-duo control map assigns it (partner colors have no seat). */
     if (controllerKeyOf(c) === key && (G.seats[c] || G.control[c] != null)) out.push(c);
@@ -1257,7 +1305,7 @@ function triIsFirstLegal(color, cells){
   }
   if (G.triVariant === "trio" && G.startMode !== "corner"){
     if (covered === null) return false;
-    for (var c=0;c<COLOR_COUNT;c++){
+    for (var c=0;c<G.triFirstStart.length;c++){
       var s = G.triFirstStart[c];
       if (c !== color && s !== null && s !== undefined && triAdjacentStarts(s).indexOf(covered) >= 0) return false;
     }
@@ -1313,7 +1361,7 @@ function colorScore(color){
 function advanceTurn(){
   var order = G.active;
   if (!order.length) return;
-  var dir = G.mode === "shuffle" && G.direction === -1 ? -1 : 1;
+  var dir = shuffleActive() && G.direction === -1 ? -1 : 1;
   var start = order.indexOf(G.turn);
   var n = order.length;
   for (var step=1; step<=n; step++){
@@ -1321,7 +1369,7 @@ function advanceTurn(){
     if (color === undefined) color = G.turn;
     var used = G.used[color] || [];
     if (used.length >= pieceCountForMode(G.mode)) continue;
-    if (G.mode === "shuffle" && G.skipNext){
+    if (shuffleActive() && G.skipNext){
       G.skipNext = false;
       G.log = [controllerName(color) + "はパス"].concat(G.log).slice(0, 30);
       continue;
@@ -1380,6 +1428,9 @@ function applyTriPlacement(color, piece, cells){
   G.lastPiece[color] = piece.id;
   G.lastMove = { color:color, cells:cells.slice() };
   G.passedColors = [];
+  /* Recorded for every Trigon game (not just shuffle ones) so the
+     recycle / warp cards can find and lift placed pieces. */
+  G.placements.push({ color:color, pieceId:piece.id, cells:cells.slice() });
   if (wasFirst){
     var ring = triStartRing();
     for (var i=0;i<cells.length;i++) if (ring.indexOf(cells[i]) >= 0){ G.triFirstStart[color] = cells[i]; break; }
@@ -1457,12 +1508,13 @@ function playOneCpuTurn(){
         }
       }
     }
-    if (!move){ advanceTurn(); noteFinish(); return true; }
+    if (!move){ if (shuffleActive()) endShuffleTurn(); advanceTurn(); noteFinish(); return true; }
     var tpiece = triPieceById(move.pieceId);
     if (!tpiece) return false;
     var tcells = triPlacementCells(tpiece, move.rot, move.flip, move.cell);
     if (!tcells || !triCanPlace(G.board, color, tcells, isFirst, blocked, starts)) return false;
     applyTriPlacement(color, tpiece, tcells);
+    if (shuffleActive()) endShuffleTurn();
     advanceTurn(); noteFinish();
     return true;
   }
@@ -1519,13 +1571,13 @@ function actJoinSeat(color, name){
   var mine = mySeatIndex(key);
   if (mine !== null && mine !== color) return "すでに別の席に参加しています";
   if (seat) return "その席は埋まっています";
-  G.seats[color] = { key:key, name:name, cpu:false, variant:color };
+  G.seats[color] = { key:key, name:name, cpu:false, variant:defaultVariant(color) };
   commit(); return null;
 }
 function actAddCpu(color){
   if (G.status === "playing") return "対戦中はCPUを追加できません";
   if (G.seats[color]) return "その席は埋まっています";
-  G.seats[color] = { key:"cpu:" + color, name:"CPU", cpu:true, variant:color };
+  G.seats[color] = { key:"cpu:" + color, name:"CPU", cpu:true, variant:defaultVariant(color) };
   commit(); return null;
 }
 function actRemoveCpu(color){
@@ -1548,12 +1600,27 @@ function actStartGame(){
   if (G.status === "playing") return "すでに対戦中です";
   var seated = [];
   G.seats.forEach(function(s, i){ if (s) seated.push(i); });
-  var fresh = initialState(G.mode);
+  /* The lobby offers Blokus / Trigon / Polyhex. A Blokus game changes
+     shape by head count: 1 player starts the solo Puzzle, 2 players
+     start Duo (unless the shuffle option is on, which keeps the card
+     game), and the shuffle option turns 2-4 player games into the
+     card game. Those runtime modes are internal only now. */
+  var base = baseModeOf(G.mode);
+  var runtime = base;
+  if (base === "blokus"){
+    if (seated.length === 1) runtime = "puzzle";
+    else if (seated.length === 2 && !G.blokusShuffle) runtime = "duo";
+    else if (G.blokusShuffle && seated.length >= 2) runtime = "shuffle";
+  }
+  var fresh = initialState(runtime);
   fresh.startMode = G.startMode;
-  fresh.seats = G.seats;
+  fresh.seats = G.seats.slice(0, seatCountForMode(runtime));
+  while (fresh.seats.length < seatCountForMode(runtime)) fresh.seats.push(null);
   fresh.puzzleId = G.puzzleId;
+  fresh.blokusShuffle = G.blokusShuffle;
+  fresh.triRule = G.triRule;
   fresh.log = [];
-  if (G.mode === "puzzle"){
+  if (runtime === "puzzle"){
     if (seated.length < 1) return "参加してから開始してください";
     var color = seated.filter(function(c){ return !(G.seats[c] && G.seats[c].cpu); })[0];
     if (color === undefined) color = seated[0] || 0;
@@ -1565,17 +1632,16 @@ function actStartGame(){
     fresh.board = puzzleInitialBoard(ch, color);
     G = fresh; commit(); return null;
   }
-  if (G.mode === "duo" && seated.length !== 2) return "デュオは2人で遊ぶモードです";
   if (seated.length < 2) return "2人以上が参加してから開始してください";
   fresh.status = "playing";
-  if (G.mode === "trigon" && seated.length === 2){
+  if (base === "trigon" && seated.length === 2){
     fresh.triVariant = "duo";
     fresh.active = [0,1,2,3];
     var keyA = (G.seats[seated[0]] || {}).key || "";
     var keyB = (G.seats[seated[1]] || {}).key || "";
-    fresh.control = [keyA, keyB, keyA, keyB];
+    fresh.control = [keyA, keyB, keyA, keyB, null, null];
     fresh.turn = 0;
-  } else if (G.mode === "trigon" && seated.length === 3){
+  } else if (base === "trigon" && seated.length === 3){
     fresh.triVariant = "trio";
     fresh.active = seated;
     fresh.turn = seated[0] || 0;
@@ -1583,8 +1649,8 @@ function actStartGame(){
     fresh.active = seated;
     fresh.turn = seated[0] || 0;
   }
-  if (G.mode === "shuffle"){
-    fresh.cards = G.seats.map(function(s){
+  if (runtime === "shuffle" || (base === "trigon" && G.triRule === "shuffle")){
+    fresh.cards = fresh.seats.map(function(s){
       if (!s) return { deck:[], hand:[], discard:[] };
       var deck = buildDeck();
       var hand = [deck.pop(), deck.pop()].filter(function(c){ return !!c; });
@@ -1664,11 +1730,11 @@ function actPassTurn(){
   if (mine === null) return "参加していません";
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   if (G.mode === "puzzle") return "パズルにパスはありません";
-  if (G.mode === "shuffle" && G.warp) return "ワープの途中ではパスできません";
+  if (shuffleActive() && G.warp) return "ワープの途中ではパスできません";
   var name = controllerName(G.turn);
   G.log = [name + "がパスした"].concat(G.log).slice(0, 30);
   if (G.passedColors.indexOf(G.turn) < 0) G.passedColors.push(G.turn);
-  if (G.mode === "shuffle") endShuffleTurn();
+  if (shuffleActive()) endShuffleTurn();
   advanceTurn();
   if (G.status === "playing" && G.active.every(function(c){ return G.passedColors.indexOf(c) >= 0; })) finishGame();
   noteFinish();
@@ -1677,10 +1743,13 @@ function actPassTurn(){
 }
 function actResetGame(){
   if (G.status !== "finished" && mySeatIndex(me.id) === null) return "参加している人だけが戻せます";
-  var fresh = initialState(G.mode);
+  var fresh = initialState(baseModeOf(G.mode));
   fresh.startMode = G.startMode;
-  fresh.seats = G.seats;
+  fresh.seats = G.seats.slice(0, seatCountForMode(fresh.mode));
+  while (fresh.seats.length < seatCountForMode(fresh.mode)) fresh.seats.push(null);
   fresh.puzzleId = G.puzzleId;
+  fresh.blokusShuffle = G.blokusShuffle;
+  fresh.triRule = G.triRule;
   G = fresh; commit(); return null;
 }
 function actPlaceTrigon(pieceId, rot, flip, cell){
@@ -1688,19 +1757,56 @@ function actPlaceTrigon(pieceId, rot, flip, cell){
   if (G.mode !== "trigon") return "このモードでは使えません";
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   var mine = G.turn;
+  /* Trigon + shuffle option: placing the lifted warp piece comes
+     first; it must land somewhere legal for its owner's color. */
+  if (shuffleActive() && G.warp && G.warp.stage === "place"){
+    var wpiece = triPieceById(G.warp.pieceId);
+    if (!wpiece) return "ピースが見つかりません";
+    var wcells = triPlacementCells(wpiece, rot, flip, cell);
+    var wFirst = !G.placements.some(function(p){ return p.color === G.warp.color; });
+    if (!wcells || !triCanPlace(G.board, G.warp.color, wcells, wFirst, triBlocked(), triStarts()))
+      return "相手の色のルールで置ける場所にしてください（点でつなげて、辺ではくっつけない）";
+    applyTriPlacement(G.warp.color, wpiece, wcells);
+    G.warp = null;
+    commit(); return null;
+  }
+  if (shuffleActive() && G.warp) return "ワープのピースを置いてからにしてください";
+  if (shuffleActive() && G.draw2Pending.length > 0) return "ドロー2で引いたカードを先に使ってください";
   var piece = triPieceById(pieceId);
   if (!piece) return "ピースが見つかりません";
   var used = G.used[mine] || [];
   if (used.indexOf(pieceId) >= 0) return "そのピースはもう使いました";
   var cells = triPlacementCells(piece, rot, flip, cell);
-  if (!cells || !triCanPlace(G.board, mine, cells, used.length === 0, triBlocked(), triStarts()))
+  var isFirstTri = used.length === 0;
+  var triOk;
+  if (shuffleActive() && G.fxEdge && !isFirstTri) triOk = !!cells && triCanPlaceEdge(G.board, mine, cells, triBlocked());
+  else if (shuffleActive() && G.fxWild !== null && !isFirstTri) triOk = !!cells && triCanPlace(G.board, G.fxWild, cells, false, triBlocked(), triStarts());
+  else triOk = !!cells && triCanPlace(G.board, mine, cells, isFirstTri, triBlocked(), triStarts());
+  if (!triOk)
     return "そこには置けません（自分の色と点でつなげて、辺ではくっつけない）";
-  if (used.length === 0 && !triIsFirstLegal(mine, cells)){
+  if (isFirstTri && !triIsFirstLegal(mine, cells)){
     return G.triVariant === "duo"
       ? "2色目は、1色目と向かい合うスタート地点から始めてください"
       : "スタート地点は、他の人と1つ空けて選んでください";
   }
   applyTriPlacement(mine, piece, cells);
+  if (shuffleActive()){
+    G.fxEdge = false;
+    G.fxWild = null;
+    if (G.doublePending){
+      G.doublePending = false;
+      G.doubleFirstCells = G.lastMove ? G.lastMove.cells.slice() : [];
+      commit(); return null;
+    }
+    if (G.doubleFirstCells.length > 0){
+      G.doubleFirstCells = [];
+      endShuffleTurn();
+      advanceTurn(); noteFinish();
+      G.cpuNotBefore = Date.now() + CPU_TURN_MS;
+      commit(); return null;
+    }
+    endShuffleTurn();
+  }
   advanceTurn(); noteFinish();
   G.cpuNotBefore = Date.now() + CPU_TURN_MS;
   commit(); return null;
@@ -1722,16 +1828,35 @@ function actPlaceHex(pieceId, rot, flip, cell){
   G.cpuNotBefore = Date.now() + CPU_TURN_MS;
   commit(); return null;
 }
+function resizeSeats(seats, n){
+  var out = seats.slice(0, n);
+  while (out.length < n) out.push(null);
+  return out;
+}
 function actSetMode(mode){
   if (G.status === "playing") return "対戦中は変更できません";
   var fresh = initialState(mode);
   fresh.startMode = G.startMode;
-  fresh.seats = G.seats;
+  fresh.seats = resizeSeats(G.seats, seatCountForMode(mode));
   fresh.puzzleId = G.puzzleId;
+  fresh.blokusShuffle = G.blokusShuffle;
+  fresh.triRule = G.triRule;
   G = fresh; commit(); return null;
 }
+function actSetBlokusShuffle(on){
+  if (G.status === "playing") return "対戦中は変更できません";
+  if (baseModeOf(G.mode) !== "blokus") return "ブロックスのオプションです";
+  G.blokusShuffle = !!on;
+  commit(); return null;
+}
+function actSetTriRule(rule){
+  if (G.status === "playing") return "対戦中は変更できません";
+  if (G.mode !== "trigon") return "トライゴンのオプションです";
+  G.triRule = rule === "shuffle" ? "shuffle" : "normal";
+  commit(); return null;
+}
 function actSetPuzzle(puzzleId){
-  if (G.mode !== "puzzle") return "パズルモードではありません";
+  if (baseModeOf(G.mode) !== "blokus") return "パズルモードではありません";
   var ch = puzzleChallenge(puzzleId);
   G.puzzleId = ch.id;
   if (G.status === "playing"){
@@ -1770,7 +1895,7 @@ function actPuzzleReset(){
   commit(); return null;
 }
 function actPlayCard(handIndex, wildColor, fromDraw2){
-  if (G.mode !== "shuffle" || G.status !== "playing") return "シャッフル中ではありません";
+  if (!shuffleActive() || G.status !== "playing") return "シャッフル中ではありません";
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   var color = G.turn;
   var cs = G.cards[color];
@@ -1836,7 +1961,7 @@ function actPlayCard(handIndex, wildColor, fromDraw2){
   commit(); return null;
 }
 function actRecyclePiece(cell){
-  if (G.mode !== "shuffle" || G.status !== "playing") return "シャッフル中ではありません";
+  if (!shuffleActive() || G.status !== "playing") return "シャッフル中ではありません";
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   if (!G.fxRecycle) return "リサイクルを使っていません";
   var rec = null;
@@ -1850,7 +1975,7 @@ function actRecyclePiece(cell){
   commit(); return null;
 }
 function actWarpLift(cell){
-  if (G.mode !== "shuffle" || G.status !== "playing") return "シャッフル中ではありません";
+  if (!shuffleActive() || G.status !== "playing") return "シャッフル中ではありません";
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   if (!G.warp || G.warp.stage !== "lift") return "ワープを使っていません";
   var rec = null;
@@ -1865,6 +1990,7 @@ function actWarpLift(cell){
 }
 function actPlaceWarp(rot, flip, x, y){
   if (G.mode !== "shuffle" || G.status !== "playing") return "シャッフル中ではありません";
+  /* Trigon warp placement goes through actPlaceTrigon instead. */
   if (colorsControlledBy(me.id).indexOf(G.turn) < 0) return "あなたの番ではありません";
   if (!G.warp || G.warp.stage !== "place") return "ワープのピースが持ち上がっていません";
   var targetColor = G.warp.color;
@@ -1901,7 +2027,31 @@ function actSetStartMode(mode){
    shared state + per-player presence topics, stamp-merge anti-rollback.
    ===================================================================== */
 var ROOM = "main";
-var me = { id: rid() };
+/* Player identity is kept on this device: a reload or a later re-entry
+   reuses the same id, so the player returns to their own seat and data
+   instead of being added again as a second, duplicate player. */
+var DEVICE_ID_KEY = "teremi-blokus-player-id";
+var DEVICE_NAME_KEY = "teremi-blokus-player-name";
+function loadDeviceValue(key){
+  try { return window.localStorage.getItem(key) || ""; } catch(e){ return ""; }
+}
+function saveDeviceValue(key, value){
+  try { if (value) window.localStorage.setItem(key, value); } catch(e){}
+}
+function deviceName(){ return loadDeviceValue(DEVICE_NAME_KEY).slice(0, 20); }
+/* When this device last left the room. A quick return (reload etc.)
+   re-enters its own room and seat; a return after a long absence is
+   treated as arriving at an abandoned room and cleans it up instead. */
+var LEFT_AT_KEY = "teremi-blokus-left-at";
+function loadLeftAt(){
+  var v = Number(loadDeviceValue(LEFT_AT_KEY));
+  return isFinite(v) && v > 0 ? v : 0;
+}
+function saveLeftAt(){ saveDeviceValue(LEFT_AT_KEY, String(Date.now())); }
+var longAbsence = loadLeftAt() > 0 && (Date.now() - loadLeftAt() > 5 * 60 * 1000);
+var savedId = loadDeviceValue(DEVICE_ID_KEY);
+var me = { id: savedId || rid() };
+if (!savedId) saveDeviceValue(DEVICE_ID_KEY, me.id);
 var joinTs = Date.now();
 var players = {};           // id -> {id, ts, joinTs}
 var client = null, connected = false, baseTopic = "";
@@ -1929,7 +2079,8 @@ function scheduleSeed(){
 function connectMQTT(){
   baseTopic = "teremi-blokus/v1/" + ROOM;
   if (typeof mqtt === "undefined"){ setNet("ローカルで動作中", "wait"); return; }
-  var opts = { clientId: "blokus-" + me.id + "-" + rid(), clean: true, reconnectPeriod: 3000, connectTimeout: 8000 };
+  var opts = { clientId: "blokus-" + me.id + "-" + rid(), clean: true, reconnectPeriod: 3000, connectTimeout: 8000,
+    will: { topic: baseTopic + "/player/" + me.id, payload: "", qos: 1, retain: true } };
   var fell = false;
   try { client = mqtt.connect("wss://broker.emqx.io:8084/mqtt", opts); } catch(e){ fallbackMQTT(); return; }
   client.on("connect", function(){
@@ -1946,7 +2097,8 @@ function connectMQTT(){
 function fallbackMQTT(){
   try { if (client) client.end(true); } catch(e){}
   if (typeof mqtt === "undefined") return;
-  var opts = { clientId: "blokus-" + me.id + "-" + rid(), clean: true, reconnectPeriod: 3000, connectTimeout: 8000 };
+  var opts = { clientId: "blokus-" + me.id + "-" + rid(), clean: true, reconnectPeriod: 3000, connectTimeout: 8000,
+    will: { topic: baseTopic + "/player/" + me.id, payload: "", qos: 1, retain: true } };
   client = mqtt.connect("wss://test.mosquitto.org:8081/mqtt", opts);
   client.on("connect", function(){
     connected = true; connectedAt = Date.now();
@@ -1993,60 +2145,76 @@ function sanitizeState(d){
   if (Array.isArray(d.board) && d.board.length === boardSizeForMode(d.mode) &&
       d.board.every(function(v){ return typeof v === "number" && v >= -1 && v <= 8; })) s.board = d.board.slice();
   else { s.board = filledArr(boardSizeForMode(d.mode), -1); if (s.status === "playing") s.status = "lobby"; }
+  var seatN = seatCountForMode(d.mode);
   if (Array.isArray(d.seats)){
-    s.seats = d.seats.slice(0, COLOR_COUNT).map(function(seat, seatColor){
+    s.seats = d.seats.slice(0, seatN).map(function(seat, seatColor){
       if (!seat || typeof seat.key !== "string" || !seat.key) return null;
       return {
         key: seat.key.slice(0, 64),
         name: scrubName(String(seat.name || "ななし").slice(0, 20)),
         cpu: !!seat.cpu,
-        variant: (typeof seat.variant === "number" && seat.variant >= 0 && seat.variant < 16) ? Math.floor(seat.variant) : seatColor
+        variant: (typeof seat.variant === "number" && seat.variant >= 0 && seat.variant < 16) ? Math.floor(seat.variant) : defaultVariant(seatColor)
       };
     });
-    while (s.seats.length < COLOR_COUNT) s.seats.push(null);
+    while (s.seats.length < seatN) s.seats.push(null);
   }
-  if (Array.isArray(d.active)) s.active = d.active.filter(function(c){ return typeof c === "number" && c >= 0 && c < COLOR_COUNT; });
-  if (typeof d.turn === "number" && d.turn >= 0 && d.turn < COLOR_COUNT) s.turn = Math.floor(d.turn);
-  if (Array.isArray(d.used)) s.used = d.used.slice(0, COLOR_COUNT).map(function(u){
+  if (Array.isArray(d.active)) s.active = d.active.filter(function(c){ return typeof c === "number" && c >= 0 && c < seatN; });
+  if (typeof d.turn === "number" && d.turn >= 0 && d.turn < seatN) s.turn = Math.floor(d.turn);
+  if (Array.isArray(d.used)) s.used = d.used.slice(0, seatN).map(function(u){
     return Array.isArray(u) ? u.filter(function(id){ return typeof id === "number" && id >= 0 && id < 64; }) : [];
   });
-  while (s.used.length < COLOR_COUNT) s.used.push([]);
-  if (Array.isArray(d.lastPiece)) s.lastPiece = d.lastPiece.slice(0, COLOR_COUNT).map(function(v){ return typeof v === "number" ? v : null; });
-  while (s.lastPiece.length < COLOR_COUNT) s.lastPiece.push(null);
+  while (s.used.length < seatN) s.used.push([]);
+  if (Array.isArray(d.lastPiece)) s.lastPiece = d.lastPiece.slice(0, seatN).map(function(v){ return typeof v === "number" ? v : null; });
+  while (s.lastPiece.length < seatN) s.lastPiece.push(null);
   if (d.lastMove && typeof d.lastMove.color === "number" && Array.isArray(d.lastMove.cells))
     s.lastMove = { color: d.lastMove.color, cells: d.lastMove.cells.filter(function(v){ return typeof v === "number"; }) };
   if (Array.isArray(d.log)) s.log = d.log.slice(0, 30).map(function(x){ return scrubName(String(x).slice(0, 200)); });
-  if (Array.isArray(d.winners)) s.winners = d.winners.filter(function(c){ return typeof c === "number" && c >= 0 && c < COLOR_COUNT; });
+  if (Array.isArray(d.winners)) s.winners = d.winners.filter(function(c){ return typeof c === "number" && c >= 0 && c < seatN; });
   s.triVariant = ["standard","duo","trio"].indexOf(d.triVariant) >= 0 ? d.triVariant : "standard";
-  if (Array.isArray(d.control)) s.control = d.control.slice(0, COLOR_COUNT).map(function(v){ return typeof v === "string" ? v.slice(0, 64) : null; });
-  while (s.control.length < COLOR_COUNT) s.control.push(null);
-  if (Array.isArray(d.triFirstStart)) s.triFirstStart = d.triFirstStart.slice(0, COLOR_COUNT).map(function(v){ return typeof v === "number" ? v : null; });
-  while (s.triFirstStart.length < COLOR_COUNT) s.triFirstStart.push(null);
+  s.blokusShuffle = !!d.blokusShuffle;
+  s.triRule = d.triRule === "shuffle" ? "shuffle" : "normal";
+  if (Array.isArray(d.control)) s.control = d.control.slice(0, seatN).map(function(v){ return typeof v === "string" ? v.slice(0, 64) : null; });
+  while (s.control.length < seatN) s.control.push(null);
+  if (Array.isArray(d.triFirstStart)) s.triFirstStart = d.triFirstStart.slice(0, seatN).map(function(v){ return typeof v === "number" ? v : null; });
+  while (s.triFirstStart.length < seatN) s.triFirstStart.push(null);
   if (typeof d.puzzleId === "string") s.puzzleId = puzzleChallenge(d.puzzleId).id;
   if (typeof d.puzzleColor === "number" && d.puzzleColor >= 0 && d.puzzleColor < COLOR_COUNT) s.puzzleColor = Math.floor(d.puzzleColor);
   if (Array.isArray(d.puzzlePlaced)) s.puzzlePlaced = d.puzzlePlaced.filter(function(v){ return typeof v === "number"; });
   s.direction = d.direction === -1 ? -1 : 1;
   s.skipNext = !!d.skipNext;
-  if (Array.isArray(d.cards)) s.cards = d.cards.slice(0, COLOR_COUNT).map(function(cs){
+  if (Array.isArray(d.cards)) s.cards = d.cards.slice(0, seatN).map(function(cs){
     if (!cs || typeof cs !== "object") return { deck:[], hand:[], discard:[] };
     function cardsOf(a){ return Array.isArray(a) ? a.filter(isCardType) : []; }
     return { deck: cardsOf(cs.deck), hand: cardsOf(cs.hand), discard: cardsOf(cs.discard) };
   });
-  while (s.cards.length < COLOR_COUNT) s.cards.push({ deck:[], hand:[], discard:[] });
+  while (s.cards.length < seatN) s.cards.push({ deck:[], hand:[], discard:[] });
   s.cardPlayed = !!d.cardPlayed;
   if (Array.isArray(d.draw2Pending)) s.draw2Pending = d.draw2Pending.filter(isCardType);
   s.fxEdge = !!d.fxEdge;
-  s.fxWild = (typeof d.fxWild === "number" && d.fxWild >= 0 && d.fxWild < COLOR_COUNT) ? Math.floor(d.fxWild) : null;
+  s.fxWild = (typeof d.fxWild === "number" && d.fxWild >= 0 && d.fxWild < seatN) ? Math.floor(d.fxWild) : null;
   s.fxRecycle = !!d.fxRecycle;
   s.doublePending = !!d.doublePending;
   if (Array.isArray(d.doubleFirstCells)) s.doubleFirstCells = d.doubleFirstCells.filter(function(v){ return typeof v === "number"; });
   if (d.warp && (d.warp.stage === "lift" || d.warp.stage === "place"))
     s.warp = { stage: d.warp.stage, color: (typeof d.warp.color === "number" ? d.warp.color : -1), pieceId: (typeof d.warp.pieceId === "number" ? d.warp.pieceId : -1) };
-  if (Array.isArray(d.passedColors)) s.passedColors = d.passedColors.filter(function(c){ return typeof c === "number" && c >= 0 && c < COLOR_COUNT; });
+  if (Array.isArray(d.passedColors)) s.passedColors = d.passedColors.filter(function(c){ return typeof c === "number" && c >= 0 && c < seatN; });
   if (Array.isArray(d.placements)) s.placements = d.placements.filter(function(p){
     return p && typeof p.color === "number" && typeof p.pieceId === "number" && Array.isArray(p.cells);
   }).map(function(p){ return { color:p.color, pieceId:p.pieceId, cells:p.cells.filter(function(v){ return typeof v === "number"; }) }; });
   if (typeof d.cpuNotBefore === "number") s.cpuNotBefore = d.cpuNotBefore;
+  /* Migration: states saved by the old version could sit in the lobby
+     with one of the removed standalone modes (duo / shuffle / puzzle).
+     Those are Blokus runtime shapes now, so fold a lobby state back
+     into Blokus (keeping seats and the shuffle option). */
+  if (s.status === "lobby" && baseModeOf(s.mode) !== s.mode){
+    var conv = initialState("blokus");
+    conv.startMode = s.startMode;
+    conv.puzzleId = s.puzzleId;
+    conv.blokusShuffle = s.mode === "shuffle" || s.blokusShuffle;
+    conv.triRule = s.triRule;
+    conv.seats = resizeSeats(s.seats, seatCountForMode("blokus"));
+    s = conv;
+  }
   s.stamp = (+d.stamp) || 0;
   s.stampBy = String(d.stampBy || "").slice(0, 64);
   return s;
@@ -2095,7 +2263,16 @@ function onMessage(topic, payload){
     if (cs) G.stamp = cs;
     onStateChanged();
   } else if (topic.indexOf(baseTopic + "/player/") === 0){
-    if (!txt){ return; }
+    if (!txt){
+      /* Empty retained payload = that player has left (LWT / pagehide
+         clear). Drop them from the local presence table at once, so
+         "everyone is gone" can be confirmed without waiting for the
+         heartbeat window to expire. */
+      var goneId = topic.slice((baseTopic + "/player/").length);
+      if (goneId && players[goneId]) delete players[goneId];
+      updateConnCount();
+      return;
+    }
     var p; try { p = JSON.parse(txt); } catch(e){ return; }
     if (!p || typeof p.id !== "string" || !p.id) return;
     var old = players[p.id];
@@ -2138,22 +2315,84 @@ function housekeeping(){
     });
     if (changed){ commit(); return; }
   }
-  /* Nobody who holds a seat is connected any more: reset the room. */
-  var anySeat = G.seats.some(function(s){ return !!s; });
-  if ((G.status !== "lobby" || anySeat) && connectedAt && now - connectedAt > 10000){
-    var anyOwnerPresent = G.seats.some(function(s){ return s && !s.cpu && !!present[s.key]; });
-    var iAmSeated = mySeatIndex(me.id) !== null;
-    if (!anyOwnerPresent && !iAmSeated && (G.stamp || 0) < now - 5000){
-      var keepStartMode = G.startMode, keepPuzzleId = G.puzzleId;
-      G = initialState(G.mode);
-      G.startMode = keepStartMode;
-      G.puzzleId = keepPuzzleId;
+  /* Empty-room teardown: once NO seated human player is connected any
+     more, the room is destroyed (reset to the initial state, seats
+     included). The old check refused to fire whenever the driver itself
+     held a seat, so a room whose players had all left was never reset.
+     Seat ownership no longer blocks the teardown; instead the absence
+     must persist for EMPTY_CONFIRM_MS (the return grace: presence has
+     to stay empty while we confirm), and only then is the initial
+     state published. While anyone seated is still here — including
+     this client — the room is not empty and nothing happens. */
+  var roomHasContent = G.status !== "lobby" || G.seats.some(function(s){ return !!s; }) || placedTotal() > 0;
+  var anyOwnerPresent = G.seats.some(function(s){ return s && !s.cpu && !!present[s.key]; });
+  if (roomHasContent && !anyOwnerPresent && connectedAt && now - connectedAt > 10000){
+    if (!emptySince) emptySince = now;
+    if (now - emptySince >= EMPTY_CONFIRM_MS && (G.stamp || 0) < now - 5000){
+      emptySince = 0;
+      resetRoomToInitial();
       commit();
     }
+  } else {
+    emptySince = 0;
   }
+}
+/* Publish a fresh initial state for the current mode (room settings
+   that are not part of a game are kept). */
+function resetRoomToInitial(){
+  var keepStartMode = G.startMode, keepPuzzleId = G.puzzleId;
+  var keepShuffle = G.blokusShuffle, keepTriRule = G.triRule;
+  G = initialState(baseModeOf(G.mode));
+  G.startMode = keepStartMode;
+  G.puzzleId = keepPuzzleId;
+  G.blokusShuffle = keepShuffle;
+  G.triRule = keepTriRule;
+}
+var EMPTY_CONFIRM_MS = 30000;
+var emptySince = 0;
+/* Join/connect-time empty-room detection: when this client arrives and
+   nobody else is (or recently was) in the room, a leftover game is an
+   abandoned room — publish the initial state, seat holders included.
+   Exceptions, both return-grace cases: someone else was here within
+   the last 3 minutes (they may be mid-reload), or the leftover seat is
+   this device's own and it left less than 5 minutes ago (longAbsence
+   lifts that exception). The absence must also persist for a short
+   confirm window after connecting, so a player who is reloading right
+   now gets the chance to reappear first. */
+var autoResetDone = false, emptyConfirmSince = 0;
+function maybeResetAbandonedRoom(){
+  if (autoResetDone || !stateReceived || !connected || !connectedAt) return;
+  if (Date.now() - connectedAt < 6000) return;
+  var now = Date.now(), othersLive = false, othersRecent = false;
+  Object.keys(players).forEach(function(id){
+    if (id === me.id) return;
+    var age = now - (players[id].ts || 0);
+    if (age < 25000) othersLive = true;
+    else if (age < 180000) othersRecent = true;
+  });
+  if (othersLive){ autoResetDone = true; emptyConfirmSince = 0; return; }
+  if (othersRecent){ emptyConfirmSince = 0; return; }
+  var hasContent = G.status !== "lobby" || G.seats.some(function(s){ return !!s; }) || placedTotal() > 0;
+  if (!hasContent){ autoResetDone = true; return; }
+  if (mySeatIndex(me.id) !== null && !longAbsence){ autoResetDone = true; return; }
+  if (!emptyConfirmSince){ emptyConfirmSince = now; return; }
+  if (now - emptyConfirmSince < 20000) return;
+  /* Zero participants confirmed: clear stale presence topics too, then
+     publish the initial state (seats included). */
+  Object.keys(players).forEach(function(id){
+    if (id !== me.id && now - (players[id].ts || 0) > 180000){
+      pub(baseTopic + "/player/" + id, null, true);
+      delete players[id];
+    }
+  });
+  autoResetDone = true;
+  emptyConfirmSince = 0;
+  resetRoomToInitial();
+  commit();
 }
 setInterval(function(){
   if (connected) publishPlayer();
+  maybeResetAbandonedRoom();
   housekeeping();
   updateConnCount();
 }, 5000);
@@ -2166,7 +2405,40 @@ setInterval(function(){
     }
   }
 }, 450);
+/* When the last person in the room leaves, the room is destroyed.
+   A seatless last leaver publishes a fresh initial state right away.
+   A seated last leaver does NOT tear down mid-unload — a reload would
+   kill the game they are about to rejoin — but their room is no longer
+   protected by the seat either: the confirmed-empty paths above
+   (housekeeping's EMPTY_CONFIRM_MS hold, and the connect-time check in
+   maybeResetAbandonedRoom, which stops sparing this device's own seat
+   after a long absence) publish the initial state, seats included,
+   once zero participants is confirmed. Leaving also stamps LEFT_AT so
+   the returning device itself can tell a quick reload (keep the seat)
+   from a long absence (clean the room up). */
+function teardownRoomIfLastAndSeatless(){
+  if (!client || !connected) return;
+  if (presentCount() > 1) return;
+  if (mySeatIndex(me.id) !== null) return;
+  var hasContent = G.status !== "lobby" || G.seats.some(function(s){ return !!s; }) || placedTotal() > 0;
+  if (!hasContent) return;
+  var fresh = initialState(baseModeOf(G.mode));
+  fresh.startMode = G.startMode;
+  fresh.puzzleId = G.puzzleId;
+  fresh.blokusShuffle = G.blokusShuffle;
+  fresh.triRule = G.triRule;
+  fresh.stamp = Math.max(Date.now(), (G.stamp || 0) + 1);
+  fresh.stampBy = me.id;
+  try { client.publish(baseTopic + "/state", JSON.stringify(fresh), { qos: 1, retain: true }); } catch(e){}
+}
 window.addEventListener("beforeunload", function(){
+  saveLeftAt();
+  teardownRoomIfLastAndSeatless();
+  pub(baseTopic + "/player/" + me.id, null, true);
+});
+window.addEventListener("pagehide", function(){
+  saveLeftAt();
+  teardownRoomIfLastAndSeatless();
   pub(baseTopic + "/player/" + me.id, null, true);
 });
 
@@ -2278,11 +2550,11 @@ function shuffleCardHTML(type, onclick){
    UI state + derived values + board rendering
    ===================================================================== */
 var ui = {
-  nameInput: "", nameError: false, notice: "",
+  nameInput: deviceName(), nameError: false, notice: "",
   selectedPiece: null, rot: 0, flip: false,
   anchor: null, triAnchor: null, hexAnchor: null,
   viewColor: null, wildPick: null,
-  startDismissed: false, pickerOpen: false
+  startDismissed: false, pickerOpen: false, soloOpen: false
 };
 var dragState = null, suppressClickUntil = 0;
 function clearSelection(){
@@ -2323,7 +2595,7 @@ function frameShadow(){
 function fmt2(n){ return Number(n.toFixed(2)); }
 
 /* ---------- square-board ghost (Blokus / Duo / Shuffle / Puzzle) ---------- */
-function warpPlacing(){ return G.mode === "shuffle" && G.warp && G.warp.stage === "place" ? G.warp : null; }
+function warpPlacing(){ return shuffleActive() && G.warp && G.warp.stage === "place" ? G.warp : null; }
 function squareGhost(){
   var wp = warpPlacing();
   var sc = shownColor();
@@ -2362,23 +2634,39 @@ function squareGhost(){
 }
 function triGhost(){
   var sc = shownColor();
-  var shownUsed = G.used[sc] || [];
-  var piece = (G.mode === "trigon" && ui.selectedPiece !== null && shownUsed.indexOf(ui.selectedPiece) < 0)
-    ? (triPieceById(ui.selectedPiece) || null) : null;
+  var wp = (G.mode === "trigon" && G.warp && G.warp.stage === "place") ? G.warp : null;
+  var owner = wp ? wp.color : sc;
+  var shownUsed = G.used[owner] || [];
+  var piece = null;
+  if (G.mode === "trigon"){
+    if (wp) piece = triPieceById(wp.pieceId) || null;
+    else if (ui.selectedPiece !== null && shownUsed.indexOf(ui.selectedPiece) < 0)
+      piece = triPieceById(ui.selectedPiece) || null;
+  }
   var cells = [];
   if (piece && ui.triAnchor !== null && myColors().indexOf(sc) >= 0)
     cells = triPlacementCells(piece, ui.rot, ui.flip, ui.triAnchor) || [];
   var set = {};
   cells.forEach(function(i){ set[i] = 1; });
-  var isFirstTri = (G.used[sc] || []).length === 0;
-  var valid = cells.length > 0
-    ? triCanPlace(G.board, sc, cells, isFirstTri, triBlocked(), triStarts())
-    : false;
+  var isFirstTri = (G.used[owner] || []).length === 0;
+  var valid = false;
+  if (cells.length > 0){
+    if (wp){
+      var wFirst = !G.placements.some(function(p){ return p.color === wp.color; });
+      valid = triCanPlace(G.board, wp.color, cells, wFirst, triBlocked(), triStarts());
+    } else if (shuffleActive() && G.fxEdge && !isFirstTri){
+      valid = triCanPlaceEdge(G.board, owner, cells, triBlocked());
+    } else if (shuffleActive() && G.fxWild !== null && !isFirstTri){
+      valid = triCanPlace(G.board, G.fxWild, cells, false, triBlocked(), triStarts());
+    } else {
+      valid = triCanPlace(G.board, owner, cells, isFirstTri, triBlocked(), triStarts());
+    }
+  }
   /* The ghost must reflect the same first-move rules actPlaceTrigon
      enforces (duo opposite start, trio spacing); otherwise spots look
      placeable (green, 置く enabled) but are rejected on placement. */
-  if (valid && isFirstTri && G.triVariant !== "standard" && !triIsFirstLegal(sc, cells)) valid = false;
-  return { piece: piece, cells: cells, set: set, valid: valid };
+  if (valid && !wp && isFirstTri && G.triVariant !== "standard" && !triIsFirstLegal(owner, cells)) valid = false;
+  return { piece: piece, cells: cells, set: set, valid: valid, owner: owner };
 }
 function hexGhost(){
   var sc = shownColor();
@@ -2544,7 +2832,7 @@ function trigonBoardHTML(){
     var isRestricted = restricted ? !!restricted[idx] : false;
     var isStart = value < 0 && !isGhost && !isRestricted && !!startCells[idx];
     var pts = triCellPoints(idx);
-    var fill = isGhost ? (gh.valid ? hexForColor(shownColor()) : "#e63329")
+    var fill = isGhost ? (gh.valid ? hexForColor(gh.owner !== undefined ? gh.owner : shownColor()) : "#e63329")
       : value >= 0 ? hexForColor(value)
       : isRestricted ? "#9aa3ad" : "#eef2f8";
     html += '<g><polygon points="' + svgPointsAttr(pts) + '" role="button" aria-label="マス ' + (idx+1) + (isRestricted ? '（3人用では使えません）' : '') + '" fill="' + fill + '" fill-opacity="' + (isGhost ? 0.65 : 1) + '" stroke="rgba(110,125,150,.35)" stroke-width="0.03" style="cursor:pointer;touch-action:none"'
@@ -2696,8 +2984,8 @@ function selectPiece(id){
 }
 function cellClick(x, y, i){
   if (Date.now() < suppressClickUntil) return;
-  if (G.mode === "shuffle" && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(i)); return; }
-  if (G.mode === "shuffle" && myTurn() && G.warp && G.warp.stage === "lift"){ afterAction(actWarpLift(i)); return; }
+  if (shuffleActive() && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(i)); return; }
+  if (shuffleActive() && myTurn() && G.warp && G.warp.stage === "lift"){ afterAction(actWarpLift(i)); return; }
   var gh = squareGhost();
   if (myTurn() && gh.piece && (shownColor() === G.turn || isPuzzleMode())){
     ui.anchor = { x: x, y: y };
@@ -2755,6 +3043,8 @@ function boardPointerUp(){
   dragState = null;
 }
 function triCell(idx){
+  if (shuffleActive() && myTurn() && G.fxRecycle){ afterAction(actRecyclePiece(idx)); return; }
+  if (shuffleActive() && myTurn() && G.warp && G.warp.stage === "lift"){ afterAction(actWarpLift(idx)); return; }
   var gh = triGhost();
   if (myTurn() && gh.piece && shownColor() === G.turn){
     ui.triAnchor = idx;
@@ -2831,6 +3121,7 @@ function tryJoin(color){
     return;
   }
   ui.nameError = false;
+  saveDeviceValue(DEVICE_NAME_KEY, ui.nameInput.trim());
   afterAction(actJoinSeat(color, ui.nameInput.trim()));
 }
 function joinCpuUI(color){ afterAction(actAddCpu(color)); }
@@ -2839,10 +3130,13 @@ function leaveUI(){ afterAction(actLeaveSeat()); }
 function startUI(){ afterAction(actStartGame()); }
 function resetUI(){ afterAction(actResetGame()); }
 function setModeUI(mode){ afterAction(actSetMode(mode)); }
+function setBlokusShuffleUI(on){ afterAction(actSetBlokusShuffle(on)); }
+function setTriRuleUI(rule){ afterAction(actSetTriRule(rule)); }
 function setPuzzleUI(id){ afterAction(actSetPuzzle(id)); }
 function setStartModeUI(m){ afterAction(actSetStartMode(m)); }
 function setVariantUI(v){ ui.pickerOpen = false; afterAction(actSetVariant(v)); }
 function togglePicker(){ ui.pickerOpen = !ui.pickerOpen; render(); }
+function toggleSolo(){ ui.soloOpen = !ui.soloOpen; render(); }
 function updateConnCount(){
   var els = document.querySelectorAll(".conn-num");
   for (var i=0;i<els.length;i++) els[i].textContent = String(presentCount());
@@ -2882,7 +3176,7 @@ function totalPiecesForMode(){
 }
 function statusLine(){
   var seatedCount = G.seats.filter(Boolean).length;
-  if (G.status === "lobby") return "ロビー　参加 " + seatedCount + "人（2人から開始できます）";
+  if (G.status === "lobby") return "ロビー　参加 " + seatedCount + "人（" + (G.mode === "blokus" ? "1人から開始できます" : "2人から開始できます") + "）";
   if (isPuzzleMode()){
     var ch = puzzleChallenge(G.puzzleId);
     return G.status === "finished" ? "「" + ch.title + "」クリア！" : "「" + ch.title + "」　" + PUZZLE_GOAL_TEXT[ch.type];
@@ -2914,16 +3208,11 @@ function render(){
 var MODE_LIST = [
   ["blokus", "ブロックス"],
   ["trigon", "トライゴン"],
-  ["duo", "ブロックスデュオ"],
-  ["shuffle", "ブロックスシャッフル"],
-  ["puzzle", "ブロックスパズル（1人用）"],
   ["polyhex", "ポリヘックス"]
 ];
 var MODE_DESC = {
-  trigon: "三角ピース22個で六角形の盤を埋めるモードです。最初のピースはスタート地点を覆い、その後は自分の色と「点」でつなげます（辺どうしはくっつけられません）。スタートは公式の「真ん中の△マーク」と「六角形の角」から選べます。2人だと公式ルールで1人が2色ずつ（青＋赤／黄＋緑）を使い、2色目の最初のピースは1色目と向かい合うスタート地点から始めます。3人だと外周のマスが使えない公式の制限ボードになります（真ん中スタートでは、スタートは1つ空けて選びます）。",
-  duo: "2人専用です。14×14の盤で、最初のピースは盤の内側にある2つのスタートマス（丸印）のどちらかを覆います。ルールと数え方はブロックスと同じです。",
-  shuffle: "UNO風カード付きのブロックスです。各色14枚の自分の山札から2枚引いて始め、ターンは「カードを1枚使う→ピースを置く→1枚引く」の順です。カードはスキップ・リバース・ドロー2・ワイルド・ダブルプレイ・エッジ・リサイクル・ワープの8種類。捨て札は戻りません。",
-  puzzle: "1人用です。印刷された青ピースと黒いマスがある盤で、指定されたピースを全部、角でつなげて置く問題に挑戦します（辺どうしはダメ、黒いマスには重ねられません）。",
+  blokus: "1〜4人用です。1人で始めると1人用パズル、2人で始めると14×14盤のデュオ（最初のピースは盤の内側にある2つのスタートマスのどちらかを覆います）になります。オプションでシャッフル（カードあり）を選ぶと、2〜4人でUNO風カード付きのブロックスになります。",
+  trigon: "三角ピース22個で六角形の盤を埋めるモードです。2〜6人用。最初のピースはスタート地点を覆い、その後は自分の色と「点」でつなげます（辺どうしはくっつけられません）。スタートは公式の「真ん中の△マーク」と「六角形の角」から選べます。2人だと公式ルールで1人が2色ずつ（青＋赤／黄＋緑）を使い、2色目の最初のピースは1色目と向かい合うスタート地点から始めます。3人だと外周のマスが使えない公式の制限ボードになります（真ん中スタートでは、スタートは1つ空けて選びます）。オプションでシャッフルを選ぶと、基本ルールはそのままに、カードを引いて使えるようになります。",
   polyhex: "六角形のピース（ポリヘックス）12個で、一辺6マス（91マス）の六角形の盤を埋めるモードです。2〜4人用。最初のピースは自分の色のスタートマス（丸印）を覆い、その後は自分の色と「角」でつなげます（辺どうしはくっつけられません）。残したマス数がマイナス点、全部置けたらボーナス（+15、最後が1マスピースならさらに+5）です。"
 };
 function renderLobby(){
@@ -2942,21 +3231,34 @@ function renderLobby(){
   });
   html += '</div>';
   if (MODE_DESC[G.mode]) html += '<p class="mode-desc">' + MODE_DESC[G.mode] + '</p>';
-  if (G.mode === "puzzle"){
-    html += '<p class="sec-title">問題を選んでください</p><div class="chip-row" role="group" aria-label="問題を選んでください">';
-    PUZZLE_CHALLENGES.forEach(function(ch){
-      var on = G.puzzleId === ch.id;
-      html += '<button type="button" class="chip-btn' + (on ? ' on' : '') + '" aria-pressed="' + on + '" onclick="setPuzzleUI(\'' + ch.id + '\')">' + esc(ch.title) + '</button>';
-    });
-    html += '</div>';
+  if (G.mode === "blokus"){
+    html += '<p class="sec-title">オプション</p><div class="toggle-row" role="group" aria-label="ブロックスのオプション">'
+      + '<button type="button" class="toggle-btn' + (!G.blokusShuffle ? ' on' : '') + '" aria-pressed="' + (!G.blokusShuffle) + '" onclick="setBlokusShuffleUI(false)">通常ルール</button>'
+      + '<button type="button" class="toggle-btn' + (G.blokusShuffle ? ' on' : '') + '" aria-pressed="' + (!!G.blokusShuffle) + '" onclick="setBlokusShuffleUI(true)">シャッフル（カードあり）</button>'
+      + '</div>';
+    html += '<button type="button" class="solo-btn' + (ui.soloOpen ? ' on' : '') + '" aria-expanded="' + ui.soloOpen + '" onclick="toggleSolo()">1人で遊ぶ</button>';
+    if (ui.soloOpen){
+      html += '<p class="sec-title">パズルの問題（選んで、1人で席について開始）</p><div class="chip-row" role="group" aria-label="パズルの問題">';
+      PUZZLE_CHALLENGES.forEach(function(ch){
+        var on = G.puzzleId === ch.id;
+        html += '<button type="button" class="chip-btn' + (on ? ' on' : '') + '" aria-pressed="' + on + '" onclick="setPuzzleUI(\'' + ch.id + '\')">' + esc(ch.title) + '</button>';
+      });
+      html += '</div>';
+    }
   }
-  if (G.mode === "blokus" || G.mode === "shuffle" || G.mode === "trigon"){
+  if (G.mode === "trigon"){
+    html += '<p class="sec-title">ルール</p><div class="toggle-row" role="group" aria-label="トライゴンのルール">'
+      + '<button type="button" class="toggle-btn' + (G.triRule !== "shuffle" ? ' on' : '') + '" aria-pressed="' + (G.triRule !== "shuffle") + '" onclick="setTriRuleUI(\'normal\')">通常ルール</button>'
+      + '<button type="button" class="toggle-btn' + (G.triRule === "shuffle" ? ' on' : '') + '" aria-pressed="' + (G.triRule === "shuffle") + '" onclick="setTriRuleUI(\'shuffle\')">シャッフル（カードあり）</button>'
+      + '</div>';
+  }
+  if (G.mode === "blokus" || G.mode === "trigon"){
     html += '<p class="sec-title">スタート位置</p><div class="toggle-row" role="group" aria-label="スタート位置">'
       + '<button type="button" class="toggle-btn' + (G.startMode === "corner" ? ' on' : '') + '" aria-pressed="' + (G.startMode === "corner") + '" onclick="setStartModeUI(\'corner\')">角からスタート</button>'
       + '<button type="button" class="toggle-btn' + (G.startMode === "center" ? ' on' : '') + '" aria-pressed="' + (G.startMode === "center") + '" onclick="setStartModeUI(\'center\')">真ん中からスタート</button>'
       + '</div>';
   }
-  html += '<p class="sec-title">' + (G.mode === "puzzle" ? "席を選んでください（1人で遊びます）" : G.mode === "duo" ? "席を選んでください（2人）" : "席を選んでください（2〜4人）") + '</p><div>';
+  html += '<p class="sec-title">' + (G.mode === "blokus" ? "席を選んでください（1〜4人）" : G.mode === "trigon" ? "席を選んでください（2〜6人）" : "席を選んでください（2〜4人）") + '</p><div>';
   G.seats.forEach(function(seat, color){
     var mine = ms === color;
     var variant = seat ? seatVariant(seat, color) : color;
@@ -2979,20 +3281,22 @@ function renderLobby(){
   html += '</div>';
   if (ui.pickerOpen && ms !== null){
     var myVariant = seatVariant(G.seats[ms], ms);
-    html += '<div class="picker"><p style="margin:0;font-size:18px;font-weight:700">色を選んでください</p><div class="picker-grid" role="group" aria-label="色を選んでください">';
+    html += '<button type="button" class="picker-backdrop" aria-label="色選択を閉じる" onclick="togglePicker()"></button>'
+      + '<div class="picker" role="dialog" aria-modal="true" aria-label="色を選んでください"><div class="picker-inner"><div class="picker-head"><p style="margin:0;font-size:18px;font-weight:700">色を選んでください</p><button type="button" class="mini-btn" onclick="togglePicker()">閉じる</button></div><div class="picker-grid" role="group" aria-label="色を選んでください">';
     TILE_TEXTURES.forEach(function(_, variant){
       var taken = G.seats.some(function(s, i){ return s !== null && i !== ms && seatVariant(s, i) === variant; });
       var selected = myVariant === variant;
       html += '<button type="button" aria-label="' + (taken ? "使用中の色" : "この色にする") + '" aria-pressed="' + selected + '" style="background:' + tileBackground(variant) + (selected ? ';outline:3px solid var(--text);outline-offset:2px' : '') + (taken ? ';opacity:.35' : '') + '"' + (taken ? ' disabled' : '') + ' onclick="setVariantUI(' + variant + ')"></button>';
     });
-    html += '</div></div>';
+    html += '</div></div></div>';
   }
-  var startDisabled = ms === null || (G.mode === "puzzle" ? seatedCount < 1 : G.mode === "duo" ? seatedCount !== 2 : seatedCount < 2);
+  var startDisabled = ms === null || (G.mode === "blokus" ? seatedCount < 1 : seatedCount < 2);
   html += '<div class="start-row"><button type="button" class="start-btn" ' + (startDisabled ? 'disabled style="opacity:.4"' : '') + ' onclick="startUI()">ゲーム開始（' + seatedCount + '人）</button>';
   if (ms !== null) html += '<button type="button" class="leave-btn" onclick="leaveUI()">席を外れる</button>';
   html += '</div>';
-  html += '</div></div>';
+  html += '</div>';
   html += '<div class="arena-footer"><p>テレみゲームアリーナ｜<a href="https://teremivt.github.io/" target="_blank" rel="noopener noreferrer">https://teremivt.github.io/</a></p></div>';
+  html += '</div>';
   $("app").innerHTML = html;
 }
 function renderGame(){
@@ -3021,7 +3325,7 @@ function renderGame(){
       sub = "スコア " + (score > 0 ? "+" : "") + score;
     } else if (G.active.indexOf(color) >= 0){
       sub = "残り " + (totalPieces - (G.used[color] || []).length) + " ピース";
-      if (G.mode === "shuffle") sub += "　手札" + (G.cards[color] ? G.cards[color].hand.length : 0) + "枚";
+      if (shuffleActive()) sub += "　手札" + (G.cards[color] ? G.cards[color].hand.length : 0) + "枚";
     } else sub = "不参加";
     var who = seat ? scrubName(seat.name) : (duoControllerName(color) != null ? duoControllerName(color) : "空き");
     html += '<button type="button" class="seat-chip" aria-label="' + esc(who) + 'のピース一覧を表示" aria-pressed="' + isShown + '" style="background:' + bg + ';outline:' + outline + '" onclick="viewSeat(' + color + ')">'
@@ -3031,7 +3335,7 @@ function renderGame(){
   html += '</div>';
   if (lv[0]) html += '<p class="log-first">' + esc(lv[0]) + '</p>';
   if (ui.notice) html += '<p role="alert" class="notice">' + esc(ui.notice) + '</p>';
-  if (G.status === "playing" && G.mode === "shuffle") html += shufflePanelHTML();
+  if (G.status === "playing" && shuffleActive()) html += shufflePanelHTML();
   if (G.status === "playing" && isPuzzleMode()){
     html += '<div class="chip-row" style="margin-top:0" role="group" aria-label="パズルの操作">';
     PUZZLE_CHALLENGES.forEach(function(ch){
